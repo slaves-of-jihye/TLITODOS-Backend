@@ -18,11 +18,15 @@ pipeline {
   stages {
     stage('Test') {
       steps {
-        sh 'docker build --target test --tag "tlitodos-backend-test:${BUILD_TAG}" .'
+        script {
+          // BUILD_TAG holds the URL-encoded branch name (feat%2Fx); Docker tags allow only [A-Za-z0-9_.-].
+          env.TEST_IMAGE = "tlitodos-backend-test:${env.BUILD_TAG.replaceAll(/[^A-Za-z0-9_.-]/, '-').take(128)}"
+        }
+        sh 'docker build --target test --tag "$TEST_IMAGE" .'
       }
       post {
         always {
-          sh 'docker image rm "tlitodos-backend-test:${BUILD_TAG}" || true'
+          sh 'docker image rm "$TEST_IMAGE" || true'
         }
       }
     }
