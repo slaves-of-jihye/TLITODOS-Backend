@@ -96,32 +96,6 @@ Configure `JWT_SECRET`, OAuth credentials/redirects, and any additional
 application startup; reverting an image digest does not revert database changes
 or restore uploaded files. Back up both independently before risky changes.
 
-### GitHub Actions
-
-`.github/workflows/deploy.yml` follows the
-[`Team-Glitched/narackrock-backend-v1` GitOps workflow](https://github.com/Team-Glitched/narackrock-backend-v1/blob/main/.github/workflows/deploy.yml):
-
-1. Pull requests run the complete test suite on SQLite and disposable PostgreSQL,
-   then build a `linux/amd64` image without publishing or accessing deploy keys.
-2. Pushes to the default branch, `master`, run those tests, build and publish
-   `ghcr.io/slaves-of-jihye/tlitodos-backend` with `master` and `sha-<commit>` tags.
-3. After publication, the workflow replaces exactly one matching image reference
-   in `parafara/tlitodos-backend-deploy`'s `kubernetes/deployment.yaml` with
-   `ghcr.io/slaves-of-jihye/tlitodos-backend@sha256:<digest>`, commits it, and pushes
-   to `main`. Argo CD then rolls out the pinned image.
-
-Manual dispatch publishes/deploys only when run against `master`. Production
-workflow runs are serialized without canceling an in-flight deployment; outdated
-PR runs may be canceled.
-
-Repository administrators must allow `GITHUB_TOKEN` to write GHCR packages and
-install a write-enabled SSH deploy key scoped to `parafara/tlitodos-backend-deploy`.
-Store its private half as the source repository Actions secret
-`TLITODOS_DEPLOY_KEY`. Make the GHCR package publicly readable, or configure the
-cluster's image-pull credentials separately. This workflow never receives cluster
-or Vault credentials. Roll back by reverting the GitOps image digest commit;
-review any database compatibility implications first.
-
 # Folder Structure
 ## Presentation
 Presentation 폴더의 폴더 구조는 대체로 명세서 기준으로
