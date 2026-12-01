@@ -5,6 +5,11 @@
 !uv.lock
 !app/
 !app/**
+# Tests and docs/openapi.json enter only the test stage; the runtime image copies app/ alone.
+!tests/
+!tests/**
+!docs/
+!docs/**
 **/__pycache__/
 **/*.py[cod]
 **/.env

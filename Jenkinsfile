@@ -1,0 +1,73 @@
+// Jenkins (parafara) multibranch pipeline. Every branch and pull request runs the tests and builds the image on
+// the Docker agent; master also ships the image to the Docker host (Proxmox CT 101) over SSH and replaces the
+// running container only after the new one answers GET /ping (deploy/deploy.sh).
+// Credentials: agent-ssh (SSH key for root on CT 101) and tlitodos-env (secret file, the container's .env).
+pipeline {
+  agent { label 'docker' }
+
+  options {
+    disableConcurrentBuilds()
+    timeout(time: 30, unit: 'MINUTES')
+    buildDiscarder(logRotator(numToKeepStr: '20'))
+  }
+
+  environment {
+    DEPLOY_HOST = 'tlitodos.internal.parafara.cloud'
+  }
+
+  stages {
+    stage('Test') {
+      steps {
+        sh 'docker build --target test --tag "tlitodos-backend-test:${BUILD_TAG}" .'
+      }
+      post {
+        always {
+          sh 'docker image rm "tlitodos-backend-test:${BUILD_TAG}" || true'
+        }
+      }
+    }
+
+    stage('Build') {
+      steps {
+        script {
+          env.IMAGE = "tlitodos-backend:${env.GIT_COMMIT.take(12)}"
+        }
+        sh 'docker build --tag "$IMAGE" .'
+      }
+    }
+
+    stage('Deploy') {
+      when { branch 'master' }
+      steps {
+        withCredentials([
+          sshUserPrivateKey(credentialsId: 'agent-ssh', keyFileVariable: 'SSH_KEY', passphraseVariable: 'SSH_PASSPHRASE'),
+          file(credentialsId: 'tlitodos-env', variable: 'APP_ENV'),
+        ]) {
+          sh '''#!/bin/bash
+            set -euo pipefail
+            # Load the (passphrase-protected) key into a private ssh-agent; host keys come from /etc/ssh/ssh_known_hosts.
+            eval "$(ssh-agent -s)" > /dev/null
+            askpass=$(mktemp)
+            trap 'rm -f "$askpass"; ssh-agent -k > /dev/null' EXIT
+            printf '#!/bin/sh\\nprintf "%%s\\\\n" "$SSH_PASSPHRASE"\\n' > "$askpass"
+            chmod 0700 "$askpass"
+            SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none ssh-add "$SSH_KEY" < /dev/null
+            remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" "$@"; }
+
+            remote 'umask 077 && cat > /opt/tlitodos/app.env.new && mv /opt/tlitodos/app.env.new /opt/tlitodos/app.env' < "$APP_ENV"
+            docker save "$IMAGE" | gzip -1 | remote 'gunzip | docker load'
+            remote sh -s -- "$IMAGE" < deploy/deploy.sh
+          '''
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      // Keep the agent's disk bounded: drop this build's image once it has been shipped or failed.
+      sh '[ -z "${IMAGE:-}" ] || docker image rm "$IMAGE" || true'
+      sh 'docker builder prune --force --filter until=168h || true'
+    }
+  }
+}

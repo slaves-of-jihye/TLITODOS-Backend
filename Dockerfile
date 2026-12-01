@@ -11,6 +11,15 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-install-project --python /usr/local/bin/python
 
+# Jenkins runs the test suite on SQLite here (docker build --target test); the default build skips this stage.
+FROM dependencies AS test
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-install-project --python /usr/local/bin/python
+COPY app ./app
+COPY tests ./tests
+COPY docs ./docs
+RUN JWT_SECRET=ci-only-test-signing-key-not-for-production .venv/bin/python -m pytest -q
+
 FROM python AS runtime
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
