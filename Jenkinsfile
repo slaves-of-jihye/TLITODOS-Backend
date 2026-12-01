@@ -1,6 +1,6 @@
 // Jenkins (parafara) multibranch pipeline. Every branch and pull request runs the tests and builds the image on
 // the Docker agent; master also ships the image to the Docker host (Proxmox CT 101) over SSH and replaces the
-// running container only after the new one answers GET /ping (deploy/deploy.sh).
+// Compose project tlitodos (deploy/compose.yaml) only after a candidate passes its health check (deploy/deploy.sh).
 // Credentials: agent-ssh (SSH key for root on CT 101) and tlitodos-env (secret file, the container's .env).
 pipeline {
   agent { label 'docker' }
@@ -30,7 +30,8 @@ pipeline {
     stage('Build') {
       steps {
         script {
-          env.IMAGE = "tlitodos-backend:${env.GIT_COMMIT.take(12)}"
+          env.TAG = env.GIT_COMMIT.take(12)
+          env.IMAGE = "tlitodos-backend:${env.TAG}"
         }
         sh 'docker build --tag "$IMAGE" .'
       }
@@ -55,8 +56,9 @@ pipeline {
             remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" "$@"; }
 
             remote 'umask 077 && cat > /opt/tlitodos/app.env.new && mv /opt/tlitodos/app.env.new /opt/tlitodos/app.env' < "$APP_ENV"
+            remote 'cat > /opt/tlitodos/compose.yaml.new && mv /opt/tlitodos/compose.yaml.new /opt/tlitodos/compose.yaml' < deploy/compose.yaml
             docker save "$IMAGE" | gzip -1 | remote 'gunzip | docker load'
-            remote sh -s -- "$IMAGE" < deploy/deploy.sh
+            remote sh -s -- "$TAG" < deploy/deploy.sh
           '''
         }
       }
