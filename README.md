@@ -31,17 +31,21 @@ deployment is no longer used.
 1. **Test**: `docker build --target test` runs the SQLite test suite inside the image build.
 2. **Build**: builds `tlitodos-backend:<commit>` on the Docker agent (CT 2001).
 3. **Deploy** (`master` only): copies the Jenkins secret file `tlitodos-env` to
-   `/opt/tlitodos/app.env` on the Docker host `tlitodos.internal.parafara.cloud`
-   (CT 101, `10.42.1.1`), ships the image with `docker save | ssh … docker load`, and runs
-   `deploy/deploy.sh` there. The new image first runs as `tlitodos-candidate` on `:18080`;
-   only when `GET /ping` returns `"pong"` does it replace the container `tlitodos`
-   (host `:80` → `:8080`). If the replacement fails its check, the previous container is
-   started again. Either failure fails the build.
+   `/opt/tlitodos/app.env` and `deploy/compose.yaml` to `/opt/tlitodos/compose.yaml` on the
+   Docker host `tlitodos.internal.parafara.cloud` (CT 101, `10.42.1.1`), ships the image with
+   `docker save | ssh … docker load`, and runs `deploy/deploy.sh` there. The new tag first runs
+   as the Compose project `tlitodos-candidate` on `:18080` and must turn healthy
+   (`GET /ping` returns `"pong"`); only then does the project `tlitodos` (host `:80` → `:8080`)
+   move to it. If that fails, the previous tag (`/opt/tlitodos/current-tag`) is started again.
+   Either failure fails the build.
+
+On CT 101, operate it with Compose, e.g.
+`cd /opt/tlitodos && IMAGE_TAG=$(cat current-tag) docker compose -p tlitodos logs -f`.
 
 SSH uses the Jenkins credential `agent-ssh` (root on CT 101); the agent verifies CT 101's host
 key from `/etc/ssh/ssh_known_hosts`, managed by Terraform. `tlitodos-env` holds the variables
 listed in `.env.example` (`DATABASE_URL`, `JWT_SECRET`, OAuth, `CORS_ORIGINS`, token lifetimes).
-`deploy/deploy.sh` sets `TZ`, `UPLOAD_DIR=/app/uploads` and
+`deploy/compose.yaml` sets `TZ`, `UPLOAD_DIR=/app/uploads` and
 `FORWARDED_ALLOW_IPS=10.42.10.0,127.0.0.1` (the Cloudflare tunnel connector), mounts
 `/opt/tlitodos/uploads`, and keeps the Kubernetes hardening: read-only root filesystem, `/tmp`
 tmpfs, no capabilities, no privilege escalation. Startup migrations run in the candidate, so

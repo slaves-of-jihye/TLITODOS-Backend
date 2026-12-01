@@ -1,0 +1,36 @@
+# TLITODOS API on the Docker host (Proxmox CT 101), copied to /opt/tlitodos/compose.yaml by Jenkins.
+# deploy/deploy.sh sets IMAGE_TAG (and HOST_PORT for the candidate project); app.env sits next to this file.
+services:
+  api:
+    image: tlitodos-backend:${IMAGE_TAG:?set IMAGE_TAG}
+    restart: unless-stopped
+    env_file: app.env
+    environment:
+      TZ: Asia/Seoul
+      UPLOAD_DIR: /app/uploads
+      # Only the Cloudflare tunnel connector (CT 1000) and loopback may set forwarded headers.
+      FORWARDED_ALLOW_IPS: 10.42.10.0,127.0.0.1
+    ports:
+      - "${HOST_PORT:-80}:8080"
+    volumes:
+      - /opt/tlitodos/uploads:/app/uploads
+    # Same hardening as the former Kubernetes pod.
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # GET /ping must return the JSON string "pong"; the slim image has Python but no curl.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import sys, urllib.request; sys.exit(urllib.request.urlopen('http://127.0.0.1:8080/ping', timeout=3).read() != b'"pong"')
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+      start_interval: 2s

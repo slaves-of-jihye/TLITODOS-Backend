@@ -1,83 +1,62 @@
 #!/bin/sh
 # Runs on the TLITODOS Docker host (Proxmox CT 101) as root; Jenkins pipes it over SSH:
-#   ssh root@tlitodos.internal.parafara.cloud sh -s -- <image> < deploy/deploy.sh
-# The image must already be loaded and /opt/tlitodos/app.env written. Starts the image as a candidate on a
-# spare port and checks GET /ping; only then replaces the running container "tlitodos" (host :80). When the
-# new container fails its check, the previous one is started again and the script fails.
+#   ssh root@tlitodos.internal.parafara.cloud sh -s -- <image tag> < deploy/deploy.sh
+# The image must already be loaded, and /opt/tlitodos/compose.yaml and app.env written. Starts the tag as the
+# Compose project tlitodos-candidate on a spare port and waits for its health check (GET /ping); only then
+# moves the project tlitodos (host :80) to the tag. When that fails, the previous tag is started again and
+# the script fails.
 set -eu
 
-image=${1:?image reference required}
-env_file=/opt/tlitodos/app.env
-name=tlitodos
-port=80
-candidate_port=18080
+tag=${1:?image tag required}
+dir=/opt/tlitodos
+current_file=$dir/current-tag
+wait_timeout=120
 
-run() {
-    # $1 container name, $2 host port, $3 restart policy. Same hardening as the former Kubernetes pod.
-    docker run --detach --name "$1" --restart "$3" \
-        --env-file "$env_file" \
-        --env TZ=Asia/Seoul \
-        --env UPLOAD_DIR=/app/uploads \
-        --env FORWARDED_ALLOW_IPS=10.42.10.0,127.0.0.1 \
-        --volume /opt/tlitodos/uploads:/app/uploads \
-        --read-only --tmpfs /tmp:size=256m \
-        --cap-drop ALL --security-opt no-new-privileges \
-        --publish "$2:8080" \
-        "$image" > /dev/null
+compose() {
+    # $1 project, $2 image tag, $3 host port, then docker compose arguments.
+    project=$1 image_tag=$2 host_port=$3
+    shift 3
+    IMAGE_TAG=$image_tag HOST_PORT=$host_port docker compose --project-name "$project" \
+        --project-directory "$dir" --file "$dir/compose.yaml" "$@"
 }
 
-healthy() {
-    # GET /ping must answer the JSON string "pong" within about 60 seconds.
-    i=0
-    while [ "$i" -lt 30 ]; do
-        if [ "$(curl --silent --max-time 3 "http://127.0.0.1:$1/ping" 2> /dev/null)" = '"pong"' ]; then
-            return 0
-        fi
-        i=$((i + 1))
-        sleep 2
-    done
-    return 1
+logs_and_down() {
+    # $1 project, $2 tag: print why it failed, then remove it.
+    echo "Health check failed for $1 ($2); last log lines:" >&2
+    compose "$1" "$2" 18080 logs --no-color --tail 100 >&2 || true
 }
 
-fail() {
-    # $1 container whose logs explain the failure; it is removed.
-    echo "Health check failed for $1; last log lines:" >&2
-    docker logs --tail 100 "$1" >&2 || true
-    docker rm --force "$1" > /dev/null
+[ -f "$dir/app.env" ] || { echo "Missing $dir/app.env" >&2; exit 1; }
+docker image inspect "tlitodos-backend:$tag" > /dev/null
+
+echo "Testing candidate tlitodos-backend:$tag on :18080"
+compose tlitodos-candidate "$tag" 18080 down --remove-orphans > /dev/null 2>&1 || true
+if ! compose tlitodos-candidate "$tag" 18080 up --detach --wait --wait-timeout "$wait_timeout"; then
+    logs_and_down tlitodos-candidate "$tag"
+    compose tlitodos-candidate "$tag" 18080 down > /dev/null 2>&1 || true
     exit 1
-}
-
-[ -f "$env_file" ] || { echo "Missing $env_file" >&2; exit 1; }
-docker image inspect "$image" > /dev/null
-
-echo "Testing candidate $image on :$candidate_port"
-docker rm --force "$name-candidate" > /dev/null 2>&1 || true
-run "$name-candidate" "$candidate_port" no
-healthy "$candidate_port" || fail "$name-candidate"
-docker rm --force "$name-candidate" > /dev/null
-
-echo "Replacing $name"
-docker rm --force "$name-previous" > /dev/null 2>&1 || true
-if docker container inspect "$name" > /dev/null 2>&1; then
-    docker stop "$name" > /dev/null
-    docker rename "$name" "$name-previous"
 fi
-run "$name" "$port" unless-stopped
-if ! healthy "$port"; then
-    if docker container inspect "$name-previous" > /dev/null 2>&1; then
-        docker logs --tail 100 "$name" >&2 || true
-        docker rm --force "$name" > /dev/null
-        docker rename "$name-previous" "$name"
-        docker start "$name" > /dev/null
-        echo "Rolled back to the previous container" >&2
-        exit 1
+compose tlitodos-candidate "$tag" 18080 down > /dev/null
+
+previous=$(cat "$current_file" 2> /dev/null || true)
+# One-time switch from the plain docker run container of the first deployment.
+if docker container inspect tlitodos > /dev/null 2>&1; then
+    [ -n "$previous" ] || previous=$(docker container inspect --format '{{.Config.Image}}' tlitodos | sed 's/^tlitodos-backend://')
+    docker rm --force tlitodos > /dev/null
+fi
+
+echo "Moving tlitodos from ${previous:-nothing} to $tag"
+if ! compose tlitodos "$tag" 80 up --detach --wait --wait-timeout "$wait_timeout"; then
+    logs_and_down tlitodos "$tag"
+    if [ -n "$previous" ] && docker image inspect "tlitodos-backend:$previous" > /dev/null 2>&1; then
+        compose tlitodos "$previous" 80 up --detach --wait --wait-timeout "$wait_timeout" || true
+        echo "Rolled back to tlitodos-backend:$previous" >&2
     fi
-    fail "$name"
+    exit 1
 fi
-docker rm --force "$name-previous" > /dev/null 2>&1 || true
+printf '%s\n' "$tag" > "$current_file"
 
 # Keep the running image and the newest other tag; remove older ones.
-repository=${image%:*}
-docker image ls "$repository" --format '{{.Repository}}:{{.Tag}}' |
-    grep -vxF "$image" | tail -n +2 | xargs -r docker image rm > /dev/null || true
-echo "Deployed $image"
+docker image ls tlitodos-backend --format '{{.Repository}}:{{.Tag}}' |
+    grep -vxF "tlitodos-backend:$tag" | tail -n +2 | xargs -r docker image rm > /dev/null || true
+echo "Deployed tlitodos-backend:$tag"
