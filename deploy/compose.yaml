@@ -14,9 +14,7 @@ services:
       - "${HOST_PORT:-80}:8080"
     volumes:
       # Uploaded files (UPLOAD_DIR); owned by the image's user 10001.
-      - type: volume
-        source: uploads
-        target: /app/uploads
+      - uploads:/app/uploads
     # Same hardening as the former Kubernetes pod.
     read_only: true
     tmpfs:
@@ -39,11 +37,4 @@ services:
       start_interval: 2s
 
 volumes:
-  # Named volume backed by the host directory /opt/tlitodos/uploads, so uploads survive every image
-  # replacement and stay on CT 101 (back them up there). The candidate project mounts the same directory.
   uploads:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: /opt/tlitodos/uploads

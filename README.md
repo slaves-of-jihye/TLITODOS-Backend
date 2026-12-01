@@ -47,7 +47,7 @@ key from `/etc/ssh/ssh_known_hosts`, managed by Terraform. `tlitodos-env` holds 
 listed in `.env.example` (`DATABASE_URL`, `JWT_SECRET`, OAuth, `CORS_ORIGINS`, token lifetimes).
 `deploy/compose.yaml` sets `TZ`, `UPLOAD_DIR=/app/uploads` and
 `FORWARDED_ALLOW_IPS=10.42.10.0,127.0.0.1` (the Cloudflare tunnel connector), mounts
-`/opt/tlitodos/uploads`, and keeps the Kubernetes hardening: read-only root filesystem, `/tmp`
+the named volume `uploads` (Docker volume `tlitodos_uploads`) at `/app/uploads`, and keeps the Kubernetes hardening: read-only root filesystem, `/tmp`
 tmpfs, no capabilities, no privilege escalation. Startup migrations run in the candidate, so
 they reach the production database before the switch, even if the candidate later fails.
 
