@@ -17,6 +17,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --python /usr/local/bin/python
 COPY app ./app
 COPY tests ./tests
+COPY docs ./docs
 RUN JWT_SECRET=ci-only-test-signing-key-not-for-production .venv/bin/python -m pytest -q
 
 FROM python AS runtime

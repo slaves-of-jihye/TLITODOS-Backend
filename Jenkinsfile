@@ -66,7 +66,7 @@ pipeline {
   post {
     always {
       // Keep the agent's disk bounded: drop this build's image once it has been shipped or failed.
-      sh 'docker image rm "$IMAGE" || true'
+      sh '[ -z "${IMAGE:-}" ] || docker image rm "$IMAGE" || true'
       sh 'docker builder prune --force --filter until=168h || true'
     }
   }
