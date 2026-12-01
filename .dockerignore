@@ -5,6 +5,9 @@
 !uv.lock
 !app/
 !app/**
+# Tests enter only the test stage; the runtime image copies app/ alone.
+!tests/
+!tests/**
 **/__pycache__/
 **/*.py[cod]
 **/.env
