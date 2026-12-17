@@ -2,10 +2,13 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.infrastructure.database import init_db
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.infrastructure.database import engine, init_db
 from app.presentation.v1.authorization.discord_controller import (
     router as discord_router,
 )
@@ -43,7 +46,8 @@ def cors_origins() -> list[str]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await init_db()
+    if os.getenv("TLITODOS_AUTO_MIGRATE", "true").lower() == "true":
+        await init_db()
     yield
 
 
@@ -77,3 +81,18 @@ app = create_app()
 @app.get("/ping", tags=["You good? right?"])
 async def ping():
     return "pong"
+
+
+@app.get("/ready", include_in_schema=False)
+async def ready():
+    try:
+        async with engine.connect() as connection:
+            for statement in (
+                "SELECT token, expires_at FROM auth_tokens WHERE false",
+                "SELECT routine_id, start_date, occurrence_date FROM todos WHERE false",
+                "SELECT date FROM diaries WHERE false",
+            ):
+                await connection.execute(text(statement))
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Database is not ready") from error
+    return {"status": "ok"}

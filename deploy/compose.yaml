@@ -3,15 +3,16 @@
 services:
   api:
     image: tlitodos-backend:${IMAGE_TAG:?set IMAGE_TAG}
+    container_name: tlitodos-backend-${RELEASE_SLOT:?set RELEASE_SLOT}
+    stop_grace_period: 180s
     restart: unless-stopped
     env_file: app.env
     environment:
       TZ: Asia/Seoul
       UPLOAD_DIR: /app/uploads
-      # Only the Cloudflare tunnel connector (CT 1000) and loopback may set forwarded headers.
-      FORWARDED_ALLOW_IPS: 10.42.10.0,127.0.0.1
-    ports:
-      - "${HOST_PORT:-80}:8080"
+      FORWARDED_ALLOW_IPS: 172.29.101.10,127.0.0.1
+      TLITODOS_AUTO_MIGRATE: "false"
+    networks: [release]
     volumes:
       # Uploaded files (UPLOAD_DIR); owned by the image's user 10001.
       - uploads:/app/uploads
@@ -29,7 +30,7 @@ services:
         - CMD
         - python
         - -c
-        - import sys, urllib.request; sys.exit(urllib.request.urlopen('http://127.0.0.1:8080/ping', timeout=3).read() != b'"pong"')
+        - import sys, urllib.request; sys.exit(urllib.request.urlopen('http://127.0.0.1:8080/ready', timeout=3).status != 200)
       interval: 5s
       timeout: 5s
       retries: 3
@@ -38,3 +39,10 @@ services:
 
 volumes:
   uploads:
+    name: tlitodos_uploads
+    external: true
+
+networks:
+  release:
+    name: tlitodos-release
+    external: true
