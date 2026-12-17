@@ -71,6 +71,7 @@ http {
     proxy_temp_path /tmp/proxy_temp;
     fastcgi_temp_path /tmp/fastcgi_temp;
     uwsgi_temp_path /tmp/uwsgi_temp;
+    scgi_temp_path /tmp/scgi_temp;
     geo \$from_tunnel {
         default 0;
         10.42.10.0 1;
