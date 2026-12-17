@@ -1,5 +1,5 @@
-# TLITODOS API on the Docker host (Proxmox CT 101), copied to /opt/tlitodos/compose.yaml by Jenkins.
-# deploy/deploy.sh sets IMAGE_TAG (and HOST_PORT for the candidate project); app.env sits next to this file.
+# TLITODOS API on the Docker host (Proxmox CT 101), copied to /opt/tlitodos/compose-blue-green.yaml by Jenkins.
+# deploy/deploy.sh sets IMAGE_TAG and RELEASE_SLOT; app.env sits next to this file.
 services:
   api:
     image: tlitodos-backend:${IMAGE_TAG:?set IMAGE_TAG}
@@ -24,7 +24,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # GET /ping must return the JSON string "pong"; the slim image has Python but no curl.
+    # Readiness includes a database schema check.
     healthcheck:
       test:
         - CMD
