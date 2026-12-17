@@ -1,62 +1,181 @@
 #!/bin/sh
-# Runs on the TLITODOS Docker host (Proxmox CT 101) as root; Jenkins pipes it over SSH:
-#   ssh root@tlitodos.internal.parafara.cloud sh -s -- <image tag> < deploy/deploy.sh
-# The image must already be loaded, and /opt/tlitodos/compose.yaml and app.env written. Starts the tag as the
-# Compose project tlitodos-candidate on a spare port and waits for its health check (GET /ping); only then
-# moves the project tlitodos (host :80) to the tag. When that fails, the previous tag is started again and
-# the script fails.
 set -eu
 
 tag=${1:?image tag required}
+case "$tag" in *[!a-f0-9]*) echo "Invalid image tag" >&2; exit 1 ;; esac
 dir=/opt/tlitodos
-current_file=$dir/current-tag
+app=tlitodos-backend
+network=tlitodos-release
+proxy=$app-proxy
+proxy_dir=$dir/proxy
+config=$proxy_dir/nginx.conf
+inside=/etc/release-proxy/nginx.conf
 wait_timeout=120
 
-compose() {
-    # $1 project, $2 image tag, $3 host port, then docker compose arguments.
-    project=$1 image_tag=$2 host_port=$3
-    shift 3
-    IMAGE_TAG=$image_tag HOST_PORT=$host_port docker compose --project-name "$project" \
-        --project-directory "$dir" --file "$dir/compose.yaml" "$@"
-}
+install -d -m 0755 "$proxy_dir"
+exec 9>"$dir/deploy.lock"
+flock -x 9
 
-logs_and_down() {
-    # $1 project, $2 tag: print why it failed, then remove it.
-    echo "Health check failed for $1 ($2); last log lines:" >&2
-    compose "$1" "$2" 18080 logs --no-color --tail 100 >&2 || true
-}
+docker network inspect "$network" >/dev/null 2>&1 || docker network create --subnet 172.29.101.0/24 "$network" >/dev/null
+docker image inspect "$app:$tag" >/dev/null
 
-[ -f "$dir/app.env" ] || { echo "Missing $dir/app.env" >&2; exit 1; }
-docker image inspect "tlitodos-backend:$tag" > /dev/null
-
-echo "Testing candidate tlitodos-backend:$tag on :18080"
-compose tlitodos-candidate "$tag" 18080 down --remove-orphans > /dev/null 2>&1 || true
-if ! compose tlitodos-candidate "$tag" 18080 up --detach --wait --wait-timeout "$wait_timeout"; then
-    logs_and_down tlitodos-candidate "$tag"
-    compose tlitodos-candidate "$tag" 18080 down > /dev/null 2>&1 || true
-    exit 1
-fi
-compose tlitodos-candidate "$tag" 18080 down > /dev/null
-
-previous=$(cat "$current_file" 2> /dev/null || true)
-# One-time switch from the plain docker run container of the first deployment.
-if docker container inspect tlitodos > /dev/null 2>&1; then
-    [ -n "$previous" ] || previous=$(docker container inspect --format '{{.Config.Image}}' tlitodos | sed 's/^tlitodos-backend://')
-    docker rm --force tlitodos > /dev/null
-fi
-
-echo "Moving tlitodos from ${previous:-nothing} to $tag"
-if ! compose tlitodos "$tag" 80 up --detach --wait --wait-timeout "$wait_timeout"; then
-    logs_and_down tlitodos "$tag"
-    if [ -n "$previous" ] && docker image inspect "tlitodos-backend:$previous" > /dev/null 2>&1; then
-        compose tlitodos "$previous" 80 up --detach --wait --wait-timeout "$wait_timeout" || true
-        echo "Rolled back to tlitodos-backend:$previous" >&2
+active=
+slot=blue
+if [ -f "$config" ]; then
+    active=$(sed -n '1s/^# active: //p' "$config")
+    case "$active" in
+        blue) slot=green ;;
+        green) slot=blue ;;
+        *) echo "Invalid active slot: $active" >&2; exit 1 ;;
+    esac
+    if docker top "$proxy" -eo args | grep -q 'worker process is shutting down'; then
+        echo 'The previous slot still has open connections. Retry after they drain.' >&2
+        exit 1
     fi
+fi
+
+replaced=$(docker container inspect --format '{{.Config.Image}}' "$app-$slot" 2>/dev/null || true)
+compose_slot() {
+    image_tag=$1
+    shift
+    IMAGE_TAG=$image_tag RELEASE_SLOT=$slot docker compose --project-name "$app-$slot" \
+        --project-directory "$dir" --file "$dir/compose-blue-green.yaml" "$@"
+}
+
+restore_slot() {
+    if [ -n "$replaced" ]; then
+        compose_slot "${replaced#*:}" up --detach --wait --wait-timeout "$wait_timeout"
+    else
+        compose_slot "$tag" down
+    fi
+}
+
+if ! compose_slot "$tag" up --detach --wait --wait-timeout "$wait_timeout"; then
+    compose_slot "$tag" logs --no-color --tail 60 >&2 || true
+    restore_slot || true
     exit 1
 fi
-printf '%s\n' "$tag" > "$current_file"
 
-# Keep the running image and the newest other tag; remove older ones.
-docker image ls tlitodos-backend --format '{{.Repository}}:{{.Tag}}' |
-    grep -vxF "tlitodos-backend:$tag" | tail -n +2 | xargs -r docker image rm > /dev/null || true
-echo "Deployed tlitodos-backend:$tag"
+next=$(mktemp "$proxy_dir/config.XXXXXX")
+trap 'if [ -f "$next" ]; then unlink "$next"; fi' EXIT
+cat > "$next" <<EOF
+# active: $slot
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log /dev/stderr warn;
+events { worker_connections 1024; }
+http {
+    access_log /dev/stdout;
+    resolver 127.0.0.11 valid=5s ipv6=off;
+    client_body_temp_path /tmp/client_temp;
+    proxy_temp_path /tmp/proxy_temp;
+    fastcgi_temp_path /tmp/fastcgi_temp;
+    uwsgi_temp_path /tmp/uwsgi_temp;
+    geo \$from_tunnel {
+        default 0;
+        10.42.10.0 1;
+        10.42.10.2 1;
+    }
+    map "\$from_tunnel:\$http_cf_connecting_ip" \$client_for {
+        ~^1:(.+)$ \$1;
+        default \$remote_addr;
+    }
+    map "\$from_tunnel:\$http_x_forwarded_proto" \$client_proto {
+        "1:https" https;
+        default \$scheme;
+    }
+    map \$http_upgrade \$connection_upgrade {
+        default upgrade;
+        '' close;
+    }
+    server {
+        listen 8080;
+        client_max_body_size 100m;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$connection_upgrade;
+        proxy_set_header X-Forwarded-For \$client_for;
+        proxy_set_header X-Forwarded-Proto \$client_proto;
+        set \$service $app-$slot:8080;
+        location = /ready {
+            add_header X-Release-Slot $slot;
+            proxy_pass http://\$service;
+        }
+        location / {
+            proxy_pass http://\$service;
+        }
+    }
+}
+EOF
+chmod 0644 "$next"
+
+reload() {
+    docker exec "$proxy" nginx -t -c "$inside" &&
+        docker exec "$proxy" nginx -s reload -c "$inside"
+}
+
+start_proxy() {
+    if docker container inspect "$proxy" >/dev/null 2>&1; then
+        docker start "$proxy" >/dev/null
+    else
+        docker run --detach --restart unless-stopped --name "$proxy" --network "$network" \
+            --publish "10.42.1.1:18081:8080" --ip 172.29.101.10 --mount "type=bind,src=$proxy_dir,dst=/etc/release-proxy,readonly" \
+            --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL --entrypoint nginx \
+            nginx:1.28-alpine -c "$inside" -g 'daemon off;' >/dev/null
+    fi
+}
+
+probe() {
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        if reply=$(docker exec "$proxy" wget -S -T 2 -O /dev/null http://127.0.0.1:8080/ready 2>&1) &&
+            printf '%s\n' "$reply" | grep -Fqi "X-Release-Slot: $slot"; then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "The proxy did not confirm slot $slot" >&2
+    return 1
+}
+
+if [ -n "$active" ]; then
+    cp "$config" "$proxy_dir/previous.conf"
+    mv "$next" "$config"
+    if ! reload || ! probe; then
+        mv "$proxy_dir/previous.conf" "$config"
+        reload || true
+        restore_slot || true
+        exit 1
+    fi
+    unlink "$proxy_dir/previous.conf"
+else
+    mv "$next" "$config"
+    if ! start_proxy || ! probe; then
+        unlink "$config"
+        docker stop "$proxy" >/dev/null 2>&1 || true
+        restore_slot || true
+        exit 1
+    fi
+fi
+
+if [ -n "$active" ]; then
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        workers=$(docker top "$proxy" -eo args) || break
+        if ! printf '%s\n' "$workers" | grep -q 'worker process is shutting down'; then
+            docker stop "$app-$active" >/dev/null
+            break
+        fi
+        sleep 5
+    done
+fi
+case "$replaced" in
+    "$app":*)
+        if [ "$replaced" != "$app:$tag" ] &&
+            [ -z "$(docker ps -aq --filter "ancestor=$replaced")" ]; then
+            docker image rm "$replaced" >/dev/null || true
+        fi
+        ;;
+esac
+echo "$app $slot is serving $tag"

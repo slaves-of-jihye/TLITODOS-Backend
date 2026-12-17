@@ -1,5 +1,5 @@
 // Jenkins (parafara) multibranch pipeline. Every branch and pull request runs the tests and builds the image on
-// the Docker agent; master also ships the image to the Docker host (Proxmox CT 101) over SSH and replaces the
+// the Docker agent; main also ships the image to the Docker host (Proxmox CT 101) over SSH and replaces the
 // Compose project tlitodos (deploy/compose.yaml) only after a candidate passes its health check (deploy/deploy.sh).
 // Credentials: agent-ssh (SSH key for root on CT 101) and tlitodos-env (secret file, the container's .env).
 pipeline {
@@ -42,7 +42,7 @@ pipeline {
     }
 
     stage('Deploy') {
-      when { branch 'master' }
+      when { branch 'main' }
       steps {
         withCredentials([
           sshUserPrivateKey(credentialsId: 'agent-ssh', keyFileVariable: 'SSH_KEY', passphraseVariable: 'SSH_PASSPHRASE'),
@@ -60,7 +60,7 @@ pipeline {
             remote() { ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST" "$@"; }
 
             remote 'umask 077 && cat > /opt/tlitodos/app.env.new && mv /opt/tlitodos/app.env.new /opt/tlitodos/app.env' < "$APP_ENV"
-            remote 'cat > /opt/tlitodos/compose.yaml.new && mv /opt/tlitodos/compose.yaml.new /opt/tlitodos/compose.yaml' < deploy/compose.yaml
+            remote 'cat > /opt/tlitodos/compose-blue-green.yaml.new && mv /opt/tlitodos/compose-blue-green.yaml.new /opt/tlitodos/compose-blue-green.yaml' < deploy/compose.yaml
             docker save "$IMAGE" | gzip -1 | remote 'gunzip | docker load'
             remote sh -s -- "$TAG" < deploy/deploy.sh
           '''
